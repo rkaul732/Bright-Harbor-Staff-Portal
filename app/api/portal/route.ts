@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { eq, lt, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { cookies, headers } from "next/headers";
 import { getDb } from "@/db";
 import { notifications, sessions, users } from "@/db/schema";
@@ -132,15 +132,15 @@ export async function POST(request: Request) {
   if (action === "import") {
     const raw = String(body.emails ?? "");
     if (raw.length > 30000) return json({ error: "Import is too large. Upload up to 500 addresses at a time." }, 400);
-    const emailList = [...new Set(raw.split(/[\s,;]+/).map(v => v.trim().toLowerCase()).filter(Boolean))];
-    if (emailList.length > 500 || emailList.some(v => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v))) return json({ error: "Check the email list. Use up to 500 valid addresses." }, 400);
+    const emailList = [...new Set((raw.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) ?? []).map(v => v.toLowerCase()))];
+    if (!emailList.length || emailList.length > 500) return json({ error: "Include 1 to 500 valid work email addresses." }, 400);
+    const passwordHash = await hashPassword("Bright123!");
+    const createdAt = new Date().toISOString();
     let added = 0;
-    for (const email of emailList) {
-      const existing = await db.select({ email: users.email }).from(users).where(eq(users.email, email)).get();
-      if (!existing) {
-        await db.insert(users).values({ email, passwordHash: await hashPassword("Bright123!"), role: "employee", mustReset: 1, createdAt: new Date().toISOString() });
-        added++;
-      }
+    for (let i = 0; i < emailList.length; i += 50) {
+      const batch = emailList.slice(i, i + 50).map(email => ({ email, passwordHash, role: "employee", mustReset: 1, createdAt }));
+      const inserted = await db.insert(users).values(batch).onConflictDoNothing().returning({ email: users.email });
+      added += inserted.length;
     }
     return json({ ok: true, added, skipped: emailList.length - added });
   }
