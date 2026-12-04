@@ -13,7 +13,7 @@ const links = [
 ];
 async function call(action: string, values: Record<string, unknown> = {}) {
   const response = await fetch("/api/portal", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, ...values }) });
-  const data = await response.json() as any;
+  const data = await response.json().catch(() => ({ error: "The portal could not complete the request. Please try again." })) as any;
   if (!response.ok) throw new Error(data.error ?? "Something went wrong.");
   return data;
 }
