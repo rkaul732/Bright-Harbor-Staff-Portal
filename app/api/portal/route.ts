@@ -8,6 +8,10 @@ export const dynamic = "force-dynamic";
 const encoder = new TextEncoder();
 const cookieName = "bh_session";
 const sevenDays = 7 * 24 * 60 * 60 * 1000;
+const roles = ["employee", "supervisor", "director", "super_admin"] as const;
+type Role = typeof roles[number];
+const roleRank = (role: string) => roles.indexOf(role as Role);
+const firstSuperAdmin = "rkaul@brightharbor.org";
 
 function json(data: unknown, status = 200) {
   return Response.json(data, { status, headers: { "cache-control": "no-store" } });
@@ -69,7 +73,10 @@ async function notifyActivation(email: string) {
 
 export async function GET() {
   const user = await currentUser();
-  if (!user) return json({ authenticated: false });
+  if (!user) {
+    const existing = await getDb().select({ email: users.email }).from(users).where(eq(users.role, "super_admin")).get();
+    return json({ authenticated: false, setupAvailable: !existing });
+  }
   return json({ authenticated: true, email: user.email, role: user.role, mustReset: Boolean(user.mustReset) });
 }
 
@@ -100,10 +107,10 @@ export async function POST(request: Request) {
   if (action === "setup") {
     const email = String(body.email ?? "").trim().toLowerCase();
     const token = String(body.token ?? "");
-    if (!env.ADMIN_SETUP_TOKEN || token !== env.ADMIN_SETUP_TOKEN || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: "Setup details are invalid." }, 403);
-    const existing = await db.select({ email: users.email }).from(users).where(eq(users.role, "admin")).get();
-    if (existing) return json({ error: "An administrator already exists." }, 409);
-    await db.insert(users).values({ email, passwordHash: await hashPassword("Bright123!"), role: "admin", mustReset: 1, createdAt: new Date().toISOString() });
+    if (!env.ADMIN_SETUP_TOKEN || token !== env.ADMIN_SETUP_TOKEN || email !== firstSuperAdmin) return json({ error: "Setup details are invalid." }, 403);
+    const existing = await db.select({ email: users.email }).from(users).where(eq(users.role, "super_admin")).get();
+    if (existing) return json({ error: "A Super Admin already exists." }, 409);
+    await db.insert(users).values({ email, passwordHash: await hashPassword("Bright123!"), role: "super_admin", mustReset: 1, createdAt: new Date().toISOString() });
     return json({ ok: true });
   }
 
@@ -127,9 +134,10 @@ export async function POST(request: Request) {
     return json({ ok: true, emailSent });
   }
   if (user.mustReset) return json({ error: "Activate your account first." }, 403);
-  if (user.role !== "admin") return json({ error: "Administrator access required." }, 403);
+  if (roleRank(user.role) < roleRank("supervisor")) return json({ error: "Management access required." }, 403);
 
   if (action === "import") {
+    if (roleRank(user.role) < roleRank("director")) return json({ error: "Director access required." }, 403);
     const raw = String(body.emails ?? "");
     if (raw.length > 30000) return json({ error: "Import is too large. Upload up to 500 addresses at a time." }, 400);
     const emailList = [...new Set((raw.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) ?? []).map(v => v.toLowerCase()))];
@@ -150,6 +158,7 @@ export async function POST(request: Request) {
     return json({ accounts, pendingEmails: pending?.count ?? 0 });
   }
   if (action === "retry") {
+    if (roleRank(user.role) < roleRank("director")) return json({ error: "Director access required." }, 403);
     if (!env.RESEND_API_KEY || !env.NOTIFICATION_FROM_EMAIL) return json({ error: "Email delivery is not configured." }, 503);
     const pending = await db.select().from(notifications).where(eq(notifications.status, "pending")).limit(50);
     let sent = 0;
@@ -160,6 +169,17 @@ export async function POST(request: Request) {
       } catch { /* Leave queued for another attempt. */ }
     }
     return json({ ok: true, sent });
+  }
+  if (action === "setRole") {
+    if (user.role !== "super_admin") return json({ error: "Super Admin access required." }, 403);
+    const email = String(body.email ?? "").trim().toLowerCase();
+    const role = String(body.role ?? "");
+    if (!roles.includes(role as Role)) return json({ error: "Choose a valid account level." }, 400);
+    if (email === user.email && role !== "super_admin") return json({ error: "You cannot remove your own Super Admin access." }, 400);
+    const target = await db.select({ email: users.email }).from(users).where(eq(users.email, email)).get();
+    if (!target) return json({ error: "Account not found." }, 404);
+    await db.update(users).set({ role }).where(eq(users.email, email));
+    return json({ ok: true });
   }
   return json({ error: "Unknown action." }, 400);
 }
