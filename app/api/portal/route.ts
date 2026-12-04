@@ -93,7 +93,8 @@ export async function GET() {
   try {
     const active = await currentUser();
     if (active) return json({ authenticated: true, email: active.profile.email, role: active.profile.role, mustReset: active.profile.must_reset });
-    const { data } = await admin().from("portal_profiles").select("id").eq("role", "super_admin").limit(1);
+    const { data, error } = await admin().from("portal_profiles").select("id").eq("role", "super_admin").limit(1);
+    if (error) return json({ authenticated: false, setupAvailable: false, configurationNeeded: true });
     return json({ authenticated: false, setupAvailable: !data?.length });
   } catch { return json({ authenticated: false, setupAvailable: false, configurationNeeded: true }); }
 }
@@ -121,7 +122,8 @@ export async function POST(request: Request) {
     const email = String(body.email ?? "").trim().toLowerCase();
     const token = String(body.token ?? "");
     if (!process.env.ADMIN_SETUP_TOKEN || token !== process.env.ADMIN_SETUP_TOKEN || email !== firstSuperAdmin) return json({ error: "Setup details are invalid." }, 403);
-    const { data: existing } = await db.from("portal_profiles").select("id").eq("role", "super_admin").limit(1);
+    const { data: existing, error: lookupError } = await db.from("portal_profiles").select("id").eq("role", "super_admin").limit(1);
+    if (lookupError) return json({ error: "The portal database has not been set up yet." }, 503);
     if (existing?.length) return json({ error: "A Super Admin already exists." }, 409);
     const created = await db.auth.admin.createUser({ email, password: "Bright123!", email_confirm: true });
     if (created.error || !created.data.user) return json({ error: created.error?.message ?? "Could not create the account." }, 400);
@@ -155,7 +157,8 @@ export async function POST(request: Request) {
     const signedIn = await client(publishableKey).auth.signInWithPassword({ email: user.email, password });
     if (signedIn.error || !signedIn.data.session) return json({ error: "Password changed. Sign in again with your new password." }, 409);
     await setSession(signedIn.data.session);
-    await db.from("portal_profiles").update({ must_reset: false, activated_at: new Date().toISOString() }).eq("id", user.id);
+    const activation = await db.from("portal_profiles").update({ must_reset: false, activated_at: new Date().toISOString() }).eq("id", user.id);
+    if (activation.error) return json({ error: "Password changed. Sign in again to complete activation." }, 500);
     const emailSent = await notifyActivation(user.email);
     return json({ ok: true, emailSent });
   }
@@ -178,6 +181,7 @@ export async function POST(request: Request) {
     let added = 0, skipped = 0;
     for (const email of emailList) {
       const existing = await db.from("portal_profiles").select("id").eq("email", email).maybeSingle();
+      if (existing.error) return json({ error: "Could not check the staff directory." }, 500);
       if (existing.data) { skipped++; continue; }
       const created = await db.auth.admin.createUser({ email, password: "Bright123!", email_confirm: true });
       if (created.error || !created.data.user) { skipped++; continue; }
