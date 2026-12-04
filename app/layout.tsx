@@ -3,7 +3,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Bright Harbor Staff Portal",
-  description: "Your home for time off, surveys, and recognition at Bright Harbor Staffing.",
+  description: "Your home for time off, surveys, and recognition at Bright Harbor Healthcare.",
   icons: {
     icon: "/favicon.svg",
     shortcut: "/favicon.svg",
