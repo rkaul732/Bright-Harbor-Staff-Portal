@@ -129,3 +129,27 @@ input:focus, textarea:focus, .role-select:focus { border-color: var(--harbor-sky
   .brand-divider { height: 25px; }
   .brand-portal { font-size: 11px; letter-spacing: .04em; }
 }
+.directory-panel{margin-top:24px;padding:28px;border:1px solid #d7e6f1;border-radius:22px;background:#fff;box-shadow:0 12px 32px rgba(28,47,67,.05)}
+.directory-intro,.directory-tools{display:flex;justify-content:space-between;align-items:center;gap:20px;flex-wrap:wrap}
+.directory-intro h3,.directory-detail h3{margin:0 0 8px;color:#1c2f43;font-size:1.45rem}
+.directory-intro p{max-width:660px;margin:0;color:#516879;line-height:1.55}
+.directory-intro>span{font-size:.72rem;font-weight:800;letter-spacing:.12em;color:#346990}
+.directory-tools{margin:24px 0}
+.directory-category{display:flex;gap:8px;flex-wrap:wrap}
+.directory-panel input,.directory-panel select{padding:11px 13px;border:1px solid #bfd6e6;border-radius:10px;background:#fff;color:#1c2f43;font:inherit}
+.directory-category input{min-width:200px}
+.directory-preview{padding:20px;border:1px solid #b5d5eb;background:#eef5fb;border-radius:15px;margin-bottom:24px}
+.directory-preview h4{margin:0 0 6px;color:#1c2f43}
+.directory-preview p{margin:0 0 14px;color:#516879}
+.directory-mapping{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:12px;margin-bottom:20px}
+.directory-mapping label{display:flex;flex-direction:column;gap:6px;font-size:.8rem;font-weight:700;color:#1c2f43}
+.directory-browser{display:grid;grid-template-columns:minmax(220px,300px) minmax(0,1fr);gap:24px;border-top:1px solid #d7e6f1;padding-top:24px}
+.directory-list{max-height:560px;overflow:auto}
+.directory-list>input{width:100%;box-sizing:border-box;margin-bottom:12px}
+.directory-list>button{display:block;width:100%;text-align:left;padding:12px;border:0;border-bottom:1px solid #e6eef4;background:transparent;color:#1c2f43;cursor:pointer;font:inherit}
+.directory-list>button.selected,.directory-list>button:hover{background:#eef5fb;border-radius:9px}
+.directory-list strong,.directory-list small{display:block}.directory-list small{margin-top:3px;color:#567286}
+.directory-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:14px}
+.directory-fields>div{padding:13px;background:#eef5fb;border-radius:11px;min-width:0}
+.directory-fields small,.directory-fields strong{display:block;overflow-wrap:anywhere}.directory-fields small{color:#346990;margin-bottom:4px}.directory-fields strong{color:#1c2f43;font-weight:600}
+@media(max-width:700px){.directory-panel{padding:18px}.directory-browser{grid-template-columns:1fr}.directory-list{max-height:270px}}
