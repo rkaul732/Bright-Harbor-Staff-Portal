@@ -6,20 +6,18 @@ Employee resources and staff account management for Bright Harbor Staffing.
 
 Netlify uses `netlify.toml`: `npm run build:netlify` produces the `.next` directory required by Netlify's Next.js plugin. Node 22 is configured there. The older `npm run build` command is retained for the original ChatGPT Sites deployment.
 
-The Netlify app uses Supabase Auth and the tables defined in `supabase/migrations/20261204164658_portal_core.sql`. Configure these environment variables under **Netlify → Project configuration → Environment variables**:
+The Netlify app authenticates against the existing Bright Harbor Staffing Supabase Auth project. Its roles and directory live in the Staff Portal Supabase project. Apply all SQL files in `supabase/migrations/` in order, then configure these environment variables under **Netlify → Project configuration → Environment variables**:
 
 | Variable | Purpose |
 | --- | --- |
-| `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL |
-| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Public browser-safe project key |
-| `SUPABASE_SECRET_KEY` | Server-only key for account and profile management |
-| `ADMIN_SETUP_TOKEN` | Private one-time first Super Admin setup key |
-| `RESEND_API_KEY` | Activation email delivery through Resend |
-| `NOTIFICATION_FROM_EMAIL` | Verified sender address in Resend |
+| `NEXT_PUBLIC_SUPABASE_URL` | Staff Portal Supabase project URL |
+| `SUPABASE_SECRET_KEY` | Staff Portal server-only key for profile and directory data |
+| `STAFFING_SUPABASE_URL` | Optional override for the Bright Harbor Staffing Auth URL |
+| `STAFFING_SUPABASE_PUBLISHABLE_KEY` | Optional override for its public publishable key |
 
-Do not commit secret values. Environment variable changes require a new Netlify deploy. The app displays a setup notice until the three required Supabase variables are configured. Both Resend variables are needed for the requested activation emails; without them, confirmations stay in the portal's pending queue.
+Do not commit the Staff Portal secret key. The Staffing URL and publishable key have browser-safe defaults in `lib/staffing-auth.ts`. Environment variable changes require a new Netlify deploy.
 
-The first Super Admin account is `rkaul@brightharbor.org`. After the schema is installed and environment variables are configured, use the portal's **Super Admin setup** form with the private setup key. The initial password is `Bright123!`; a new password is required at first sign in.
+`rkaul@brightharbor.org` is the first Super Admin. Everyone signs in with their Bright Harbor Staffing work email and existing password. The Staff Portal does not create passwords or require a first-login password change. A password changed from the portal is changed in Bright Harbor Staffing Auth and therefore applies to other sites using that Auth project.
 
 ## Local development
 

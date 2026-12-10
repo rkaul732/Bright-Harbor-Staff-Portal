@@ -1,33 +1,20 @@
 import { createClient } from "@supabase/supabase-js";
 import { cookies, headers } from "next/headers";
 import { cleanRecord, directoryFields, type DirectoryCategory, type DirectoryRecord } from "@/lib/directory";
+import { staffingUser } from "@/lib/staffing-auth";
 
 export const dynamic = "force-dynamic";
 const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { "cache-control": "no-store" } });
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
-const publicKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || "";
 function client(key: string) { return createClient(url, key, { auth: { autoRefreshToken: false, persistSession: false } }); }
 function admin() { return client(process.env.SUPABASE_SECRET_KEY || ""); }
 async function currentUser() {
-  if (!url || !publicKey || !process.env.SUPABASE_SECRET_KEY) return null;
-  const jar = await cookies();
-  let access = jar.get("bh_access")?.value;
-  const refresh = jar.get("bh_refresh")?.value;
-  if (!refresh) return null;
-  const auth = client(publicKey);
-  let result = access ? await auth.auth.getUser(access) : null;
-  if (!result?.data.user) {
-    const next = await auth.auth.refreshSession({ refresh_token: refresh });
-    if (!next.data.session || !next.data.user) return null;
-    access = next.data.session.access_token;
-    jar.set("bh_access", access, { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "strict", path: "/", maxAge: next.data.session.expires_in });
-    jar.set("bh_refresh", next.data.session.refresh_token, { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "strict", path: "/", maxAge: 604800 });
-    result = { data: { user: next.data.user } } as typeof result;
-  }
-  const id = result?.data.user?.id;
-  if (!id) return null;
-  const { data } = await admin().from("portal_profiles").select("email,role,must_reset").eq("id", id).single();
-  return data && !data.must_reset ? data : null;
+  if (!url || !process.env.SUPABASE_SECRET_KEY) return null;
+  const identity = await staffingUser();
+  const email = identity?.user.email?.trim().toLowerCase();
+  if (!email) return null;
+  const { data } = await admin().from("portal_profiles").select("email,role").eq("email", email).maybeSingle();
+  return data;
 }
 export async function GET() {
   const user = await currentUser();

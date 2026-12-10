@@ -1,5 +1,6 @@
 import { createClient, type Session, type SupabaseClient } from "@supabase/supabase-js";
 import { cookies, headers } from "next/headers";
+import { clearStaffingSession, saveStaffingSession, staffingClient, staffingConfigured, staffingUser } from "@/lib/staffing-auth";
 
 export const dynamic = "force-dynamic";
 const roles = ["employee", "supervisor", "director", "super_admin"] as const;
@@ -37,26 +38,24 @@ async function clearSession() {
   jar.delete(accessCookie);
   jar.delete(refreshCookie);
 }
-async function currentUser(): Promise<{ profile: Profile; accessToken: string; refreshToken: string } | null> {
-  const jar = await cookies();
-  let accessToken = jar.get(accessCookie)?.value;
-  let refreshToken = jar.get(refreshCookie)?.value;
-  if (!refreshToken) return null;
-  const auth = client(publishableKey);
-  let identity = accessToken ? await auth.auth.getUser(accessToken) : null;
-  if (!identity?.data.user) {
-    const refreshed = await auth.auth.refreshSession({ refresh_token: refreshToken });
-    if (refreshed.error || !refreshed.data.session || !refreshed.data.user) return null;
-    await setSession(refreshed.data.session);
-    accessToken = refreshed.data.session.access_token;
-    refreshToken = refreshed.data.session.refresh_token;
-    identity = { data: { user: refreshed.data.user } } as typeof identity;
+async function ensureProfile(userId: string, email: string): Promise<Profile | null> {
+  const db = admin();
+  const existing = await db.from("portal_profiles").select("id,email,role,must_reset,activated_at").eq("email", email).maybeSingle();
+  if (existing.error) return null;
+  let data = existing.data;
+  if (!data) {
+    const created = await db.from("portal_profiles").insert({ id: userId, email, role: email === firstSuperAdmin ? "super_admin" : "employee", must_reset: false, activated_at: new Date().toISOString() }).select("id,email,role,must_reset,activated_at").single();
+    if (created.error || !created.data) return null;
+    data = created.data;
   }
-  const userId = identity?.data.user?.id;
-  if (!userId || !accessToken || !refreshToken) return null;
-  const { data, error } = await admin().from("portal_profiles").select("id,email,role,must_reset,activated_at").eq("id", userId).single();
-  if (error || !data) return null;
-  return { profile: data as Profile, accessToken, refreshToken };
+  return data as Profile;
+}
+async function currentUser(): Promise<{ profile: Profile; accessToken: string; refreshToken: string } | null> {
+  const identity = await staffingUser();
+  const email = identity?.user.email?.trim().toLowerCase();
+  if (!email || !identity) return null;
+  const profile = await ensureProfile(identity.user.id, email);
+  return profile ? { profile, accessToken: identity.accessToken, refreshToken: identity.refreshToken } : null;
 }
 async function notifyActivation(email: string) {
   const db = admin();
@@ -89,20 +88,18 @@ async function sendPendingEmail(db: SupabaseClient, id: number, email: string) {
 }
 
 export async function GET() {
-  if (!projectUrl || !publishableKey || !process.env.SUPABASE_SECRET_KEY) return json({ authenticated: false, setupAvailable: false, configurationNeeded: true });
+  if (!projectUrl || !process.env.SUPABASE_SECRET_KEY || !staffingConfigured()) return json({ authenticated: false, configurationNeeded: true });
   try {
     const active = await currentUser();
-    if (active) return json({ authenticated: true, email: active.profile.email, role: active.profile.role, mustReset: active.profile.must_reset });
-    const { data, error } = await admin().from("portal_profiles").select("id").eq("role", "super_admin").limit(1);
-    if (error) return json({ authenticated: false, setupAvailable: false, configurationNeeded: true });
-    return json({ authenticated: false, setupAvailable: !data?.length });
-  } catch { return json({ authenticated: false, setupAvailable: false, configurationNeeded: true }); }
+    if (active) return json({ authenticated: true, email: active.profile.email, role: active.profile.role, mustReset: false });
+    return json({ authenticated: false });
+  } catch { return json({ authenticated: false, configurationNeeded: true }); }
 }
 
 export async function POST(request: Request) {
   const origin = (await headers()).get("origin");
   if (origin && origin !== new URL(request.url).origin) return json({ error: "Invalid request origin." }, 403);
-  if (!projectUrl || !publishableKey || !process.env.SUPABASE_SECRET_KEY) return json({ error: "The portal is awaiting its Supabase configuration in Netlify." }, 503);
+  if (!projectUrl || !process.env.SUPABASE_SECRET_KEY || !staffingConfigured()) return json({ error: "The portal is awaiting its Supabase configuration in Netlify." }, 503);
   let body: Record<string, unknown>;
   try { body = await request.json() as Record<string, unknown>; } catch { return json({ error: "Invalid request." }, 400); }
   const action = String(body.action ?? "");
@@ -111,58 +108,39 @@ export async function POST(request: Request) {
   if (action === "login") {
     const email = String(body.email ?? "").trim().toLowerCase();
     const password = String(body.password ?? "");
-    const result = await client(publishableKey).auth.signInWithPassword({ email, password });
+    const result = await staffingClient().auth.signInWithPassword({ email, password });
     if (result.error || !result.data.session || !result.data.user) return json({ error: "Email or password is incorrect." }, 401);
-    const { data: profile } = await db.from("portal_profiles").select("id,email,role,must_reset").eq("id", result.data.user.id).single();
-    if (!profile) return json({ error: "This account is not registered for the staff portal." }, 403);
-    await setSession(result.data.session);
-    return json({ ok: true, email: profile.email, role: profile.role, mustReset: profile.must_reset });
-  }
-  if (action === "setup") {
-    const email = String(body.email ?? "").trim().toLowerCase();
-    const token = String(body.token ?? "");
-    if (!process.env.ADMIN_SETUP_TOKEN || token !== process.env.ADMIN_SETUP_TOKEN || email !== firstSuperAdmin) return json({ error: "Setup details are invalid." }, 403);
-    const { data: existing, error: lookupError } = await db.from("portal_profiles").select("id").eq("role", "super_admin").limit(1);
-    if (lookupError) return json({ error: "The portal database has not been set up yet." }, 503);
-    if (existing?.length) return json({ error: "A Super Admin already exists." }, 409);
-    const created = await db.auth.admin.createUser({ email, password: "Bright123!", email_confirm: true });
-    if (created.error || !created.data.user) return json({ error: created.error?.message ?? "Could not create the account." }, 400);
-    const inserted = await db.from("portal_profiles").insert({ id: created.data.user.id, email, role: "super_admin", must_reset: true });
-    if (inserted.error) {
-      await db.auth.admin.deleteUser(created.data.user.id);
-      return json({ error: "Could not finish creating the account." }, 500);
-    }
-    return json({ ok: true });
+    const signedInEmail = result.data.user.email?.trim().toLowerCase();
+    if (!signedInEmail) return json({ error: "Work email is required." }, 400);
+    const profile = await ensureProfile(result.data.user.id, signedInEmail);
+    if (!profile) return json({ error: "Could not load your portal account." }, 500);
+    await saveStaffingSession(result.data.session);
+    return json({ ok: true, email: profile.email, role: profile.role, mustReset: false });
   }
 
   const active = await currentUser();
   if (!active) return json({ error: "Please sign in." }, 401);
   const user = active.profile;
   if (action === "logout") {
-    const auth = client(publishableKey);
+    const auth = staffingClient();
     await auth.auth.setSession({ access_token: active.accessToken, refresh_token: active.refreshToken });
-    await auth.auth.signOut();
-    await clearSession();
+    await auth.auth.signOut({ scope: "local" });
+    await clearStaffingSession();
     return json({ ok: true });
   }
-  if (action === "reset") {
+  if (action === "changePassword") {
     const password = String(body.password ?? "");
-    if (!user.must_reset) return json({ error: "Your account is already active." }, 409);
+    const currentPassword = String(body.currentPassword ?? "");
     if (!validPassword(password)) return json({ error: "Use exactly 10 characters with an uppercase letter, a lowercase letter, and two special characters." }, 400);
-    const auth = client(publishableKey);
-    const session = await auth.auth.setSession({ access_token: active.accessToken, refresh_token: active.refreshToken });
-    if (session.error) return json({ error: "Please sign in again." }, 401);
+    const auth = staffingClient();
+    const confirmed = await auth.auth.signInWithPassword({ email: user.email, password: currentPassword });
+    if (confirmed.error || !confirmed.data.session) return json({ error: "Current password is incorrect." }, 401);
     const updated = await auth.auth.updateUser({ password });
     if (updated.error) return json({ error: updated.error.message }, 400);
-    const signedIn = await client(publishableKey).auth.signInWithPassword({ email: user.email, password });
-    if (signedIn.error || !signedIn.data.session) return json({ error: "Password changed. Sign in again with your new password." }, 409);
-    await setSession(signedIn.data.session);
-    const activation = await db.from("portal_profiles").update({ must_reset: false, activated_at: new Date().toISOString() }).eq("id", user.id);
-    if (activation.error) return json({ error: "Password changed. Sign in again to complete activation." }, 500);
-    const emailSent = await notifyActivation(user.email);
-    return json({ ok: true, emailSent });
+    const renewed = await staffingClient().auth.signInWithPassword({ email: user.email, password });
+    if (renewed.data.session) await saveStaffingSession(renewed.data.session);
+    return json({ ok: true });
   }
-  if (user.must_reset) return json({ error: "Activate your account first." }, 403);
   if (roleRank(user.role) < roleRank("supervisor")) return json({ error: "Management access required." }, 403);
 
   if (action === "list") {
@@ -183,10 +161,8 @@ export async function POST(request: Request) {
       const existing = await db.from("portal_profiles").select("id").eq("email", email).maybeSingle();
       if (existing.error) return json({ error: "Could not check the staff directory." }, 500);
       if (existing.data) { skipped++; continue; }
-      const created = await db.auth.admin.createUser({ email, password: "Bright123!", email_confirm: true });
-      if (created.error || !created.data.user) { skipped++; continue; }
-      const inserted = await db.from("portal_profiles").insert({ id: created.data.user.id, email, role: "employee", must_reset: true });
-      if (inserted.error) { await db.auth.admin.deleteUser(created.data.user.id); skipped++; }
+      const inserted = await db.from("portal_profiles").insert({ email, role: "employee", must_reset: false });
+      if (inserted.error) skipped++;
       else added++;
     }
     return json({ ok: true, added, skipped });
