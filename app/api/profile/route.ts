@@ -24,12 +24,17 @@ export async function GET() {
     if (error) return json({ error: "Could not load your profile." }, 500);
     const metadata = ctx.identity!.user.user_metadata ?? {};
     const staffing = staffingClient(ctx.identity!.accessToken);
-    const { data: source } = await staffing.from("profiles").select("first_name,last_name,full_name,title,phone").eq("id", ctx.identity!.user.id).maybeSingle();
-    const fullName = String(source?.full_name ?? metadata.full_name ?? "").trim();
+    const [sourceResult, staffResult] = await Promise.all([
+      staffing.from("profiles").select("first_name,last_name,full_name,title,phone").eq("id", ctx.identity!.user.id).maybeSingle(),
+      staffing.from("users").select("full_name").eq("id", ctx.identity!.user.id).maybeSingle(),
+    ]);
+    const source = sourceResult.data;
+    const fullName = String(source?.full_name || staffResult.data?.full_name || metadata.full_name || "").trim();
     const parts = fullName.split(/\s+/).filter(Boolean);
+    const nameFromEmail = fullName.toLowerCase() === ctx.email.split("@")[0];
     const sourceProfile: Record<string, string> = {
-      first_name: String(source?.first_name ?? metadata.first_name ?? (parts.length > 1 ? parts.slice(0, -1).join(" ") : parts[0] ?? "")),
-      last_name: String(source?.last_name ?? metadata.last_name ?? (parts.length > 1 ? parts.at(-1) : "")),
+      first_name: String(source?.first_name ?? metadata.first_name ?? (!nameFromEmail && parts.length > 1 ? parts[0] : "")),
+      last_name: String(source?.last_name ?? metadata.last_name ?? (!nameFromEmail && parts.length > 1 ? parts.slice(1).join(" ") : "")),
       title: String(source?.title ?? ""),
       work_phone: String(source?.phone ?? ""),
     };

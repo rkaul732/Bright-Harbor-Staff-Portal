@@ -5,7 +5,7 @@ import { clearStaffingSession, saveStaffingSession, staffingClient, staffingConf
 export const dynamic = "force-dynamic";
 const roles = ["employee", "supervisor", "director", "super_admin"] as const;
 type Role = typeof roles[number];
-type Profile = { id: string; email: string; role: Role; must_reset: boolean; activated_at: string | null };
+type Profile = { id: string; email: string; role: Role; role_override: boolean; must_reset: boolean; activated_at: string | null };
 const firstSuperAdmin = "rkaul@brightharbor.org";
 const accessCookie = "bh_access";
 const refreshCookie = "bh_refresh";
@@ -38,15 +38,37 @@ async function clearSession() {
   jar.delete(accessCookie);
   jar.delete(refreshCookie);
 }
-async function ensureProfile(userId: string, email: string): Promise<Profile | null> {
+async function staffingDetails(userId: string, email: string, accessToken: string) {
+  const staffing = staffingClient(accessToken);
+  const [adminProfile, supervisorProfile, person] = await Promise.all([
+    staffing.from("admin_profiles").select("status,is_super_admin").eq("user_id", userId).maybeSingle(),
+    staffing.from("supervisor_profiles").select("status").eq("user_id", userId).maybeSingle(),
+    staffing.from("users").select("full_name").eq("id", userId).maybeSingle(),
+  ]);
+  const role: Role | null = adminProfile.error || supervisorProfile.error ? null
+    : adminProfile.data?.status === "approved" ? (adminProfile.data.is_super_admin ? "super_admin" : "director")
+    : supervisorProfile.data?.status === "approved" ? "supervisor" : "employee";
+  const fullName = String(person.data?.full_name ?? "").trim();
+  const parts = fullName.split(/\s+/).filter(Boolean);
+  const name = !person.error && parts.length > 1 && fullName.toLowerCase() !== email.split("@")[0]
+    ? { first_name: parts[0], last_name: parts.slice(1).join(" ") } : null;
+  return { role, name };
+}
+async function ensureProfile(userId: string, email: string, accessToken: string): Promise<Profile | null> {
   const db = admin();
-  const existing = await db.from("portal_profiles").select("id,email,role,must_reset,activated_at").eq("email", email).maybeSingle();
+  const existing = await db.from("portal_profiles").select("id,email,role,role_override,must_reset,activated_at").eq("email", email).maybeSingle();
   if (existing.error) return null;
+  const details = await staffingDetails(userId, email, accessToken);
   let data = existing.data;
   if (!data) {
-    const created = await db.from("portal_profiles").insert({ id: userId, email, role: email === firstSuperAdmin ? "super_admin" : "employee", must_reset: false, activated_at: new Date().toISOString() }).select("id,email,role,must_reset,activated_at").single();
+    const created = await db.from("portal_profiles").insert({ id: userId, email, role: details.role ?? (email === firstSuperAdmin ? "super_admin" : "employee"), must_reset: false, activated_at: new Date().toISOString() }).select("id,email,role,role_override,must_reset,activated_at").single();
     if (created.error || !created.data) return null;
     data = created.data;
+    if (details.name) await db.from("staff_directory").upsert({ work_email: email, data: { work_email: email, ...details.name } }, { onConflict: "work_email", ignoreDuplicates: true });
+  } else if (!data.role_override && details.role && data.role !== details.role) {
+    const updated = await db.from("portal_profiles").update({ role: details.role }).eq("email", email).select("id,email,role,role_override,must_reset,activated_at").single();
+    if (updated.error || !updated.data) return null;
+    data = updated.data;
   }
   return data as Profile;
 }
@@ -54,7 +76,7 @@ async function currentUser(): Promise<{ profile: Profile; accessToken: string; r
   const identity = await staffingUser();
   const email = identity?.user.email?.trim().toLowerCase();
   if (!email || !identity) return null;
-  const profile = await ensureProfile(identity.user.id, email);
+  const profile = await ensureProfile(identity.user.id, email, identity.accessToken);
   return profile ? { profile, accessToken: identity.accessToken, refreshToken: identity.refreshToken } : null;
 }
 async function notifyActivation(email: string) {
@@ -117,7 +139,7 @@ export async function POST(request: Request) {
     if (!result.data.session || !result.data.user) return json({ error: "Could not start your session. Please try again." }, 503);
     const signedInEmail = result.data.user.email?.trim().toLowerCase();
     if (!signedInEmail) return json({ error: "Work email is required." }, 400);
-    const profile = await ensureProfile(result.data.user.id, signedInEmail);
+    const profile = await ensureProfile(result.data.user.id, signedInEmail, result.data.session.access_token);
     if (!profile) return json({ error: "Could not load your portal account." }, 500);
     await saveStaffingSession(result.data.session);
     return json({ ok: true, email: profile.email, role: profile.role, mustReset: false });
@@ -186,7 +208,7 @@ export async function POST(request: Request) {
     const role = String(body.role ?? "");
     if (!roles.includes(role as Role)) return json({ error: "Choose a valid account level." }, 400);
     if (email === user.email && role !== "super_admin") return json({ error: "You cannot remove your own Super Admin access." }, 400);
-    const { data, error } = await db.from("portal_profiles").update({ role }).eq("email", email).select("id").maybeSingle();
+    const { data, error } = await db.from("portal_profiles").update({ role, role_override: true }).eq("email", email).select("id").maybeSingle();
     if (error || !data) return json({ error: "Account not found." }, 404);
     return json({ ok: true });
   }
