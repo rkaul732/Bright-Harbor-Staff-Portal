@@ -141,6 +141,8 @@ export async function POST(request: Request) {
     if (!signedInEmail) return json({ error: "Work email is required." }, 400);
     const profile = await ensureProfile(result.data.user.id, signedInEmail, result.data.session.access_token);
     if (!profile) return json({ error: "Could not load your portal account." }, 500);
+    const recorded = await db.from("portal_sign_in_events").insert({ email: profile.email });
+    if (recorded.error) return json({ error: "Could not record this sign-in. Please try again." }, 503);
     await saveStaffingSession(result.data.session);
     return json({ ok: true, email: profile.email, role: profile.role, mustReset: false });
   }
