@@ -1,6 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { headers } from "next/headers";
-import { staffingUser } from "@/lib/staffing-auth";
+import { staffingClient, staffingUser } from "@/lib/staffing-auth";
 
 export const dynamic = "force-dynamic";
 const fields = ["first_name", "last_name", "preferred_name", "title", "work_phone", "tshirt_size", "preferred_contact"] as const;
@@ -13,7 +13,7 @@ async function context() {
   const key = process.env.SUPABASE_SECRET_KEY;
   if (!email) return null;
   if (!url || !key) throw new Error("Profile storage is not configured.");
-  return { email, db: createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } }) };
+  return { email, identity, db: createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } }) };
 }
 
 export async function GET() {
@@ -22,7 +22,18 @@ export async function GET() {
     if (!ctx) return json({ error: "Please sign in." }, 401);
     const { data, error } = await ctx.db.from("staff_directory").select("data").eq("work_email", ctx.email).maybeSingle();
     if (error) return json({ error: "Could not load your profile." }, 500);
-    return json({ profile: Object.fromEntries(fields.map(field => [field, String(data?.data?.[field] ?? "")])), email: ctx.email });
+    const metadata = ctx.identity!.user.user_metadata ?? {};
+    const staffing = staffingClient(ctx.identity!.accessToken);
+    const { data: source } = await staffing.from("profiles").select("first_name,last_name,full_name,title,phone").eq("id", ctx.identity!.user.id).maybeSingle();
+    const fullName = String(source?.full_name ?? metadata.full_name ?? "").trim();
+    const parts = fullName.split(/\s+/).filter(Boolean);
+    const sourceProfile: Record<string, string> = {
+      first_name: String(source?.first_name ?? metadata.first_name ?? (parts.length > 1 ? parts.slice(0, -1).join(" ") : parts[0] ?? "")),
+      last_name: String(source?.last_name ?? metadata.last_name ?? (parts.length > 1 ? parts.at(-1) : "")),
+      title: String(source?.title ?? ""),
+      work_phone: String(source?.phone ?? ""),
+    };
+    return json({ profile: Object.fromEntries(fields.map(field => [field, String(data?.data?.[field] || sourceProfile[field] || "")])), email: ctx.email });
   } catch { return json({ error: "Profile storage is unavailable." }, 503); }
 }
 

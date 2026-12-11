@@ -5,7 +5,7 @@ type Profile = { first_name: string; last_name: string; preferred_name: string; 
 const empty: Profile = { first_name: "", last_name: "", preferred_name: "", title: "", work_phone: "", tshirt_size: "", preferred_contact: "" };
 const fields: [keyof Profile, string][] = [["first_name", "First name"], ["last_name", "Last name"], ["preferred_name", "Preferred name / nickname"], ["title", "Title"], ["work_phone", "Work cell / desk number"]];
 
-export function ProfilePanel({ email, onBack }: { email: string; onBack: () => void }) {
+export function ProfilePanel({ email, onBack, onSaved }: { email: string; onBack: () => void; onSaved: (name: string) => void }) {
   const [profile, setProfile] = useState<Profile>(empty);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -17,7 +17,7 @@ export function ProfilePanel({ email, onBack }: { email: string; onBack: () => v
       const response = await fetch("/api/profile", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(profile) });
       const data = await response.json() as { error?: string; profile?: Profile };
       if (!response.ok) throw new Error(data.error || "Could not save profile.");
-      setProfile({ ...empty, ...data.profile }); setMessage("Your profile was saved.");
+      setProfile({ ...empty, ...data.profile }); onSaved([data.profile?.first_name, data.profile?.last_name].filter(Boolean).join(" ")); setMessage("Your profile was saved.");
     } catch (error) { setMessage(error instanceof Error ? error.message : "Could not save profile."); }
     finally { setSaving(false); }
   }

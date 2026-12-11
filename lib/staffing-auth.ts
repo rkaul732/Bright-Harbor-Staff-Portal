@@ -10,9 +10,9 @@ const accessCookie = "bh_staff_access";
 const refreshCookie = "bh_staff_refresh";
 
 export function staffingConfigured() { return Boolean(url && key); }
-export function staffingClient() {
+export function staffingClient(accessToken?: string) {
   if (!staffingConfigured()) throw new Error("Bright Harbor Staffing sign-in is not configured.");
-  return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } });
+  return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }, ...(accessToken ? { global: { headers: { Authorization: `Bearer ${accessToken}` } } } : {}) });
 }
 export async function saveStaffingSession(session: Session) {
   const jar = await cookies();
