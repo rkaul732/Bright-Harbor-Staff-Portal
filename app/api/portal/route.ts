@@ -109,7 +109,12 @@ export async function POST(request: Request) {
     const email = String(body.email ?? "").trim().toLowerCase();
     const password = String(body.password ?? "");
     const result = await staffingClient().auth.signInWithPassword({ email, password });
-    if (result.error || !result.data.session || !result.data.user) return json({ error: "Email or password is incorrect." }, 401);
+    if (result.error) {
+      return result.error.code === "invalid_credentials"
+        ? json({ error: "Email or password is incorrect." }, 401)
+        : json({ error: "Staff Portal sign-in is temporarily unavailable. Please try again later." }, 503);
+    }
+    if (!result.data.session || !result.data.user) return json({ error: "Could not start your session. Please try again." }, 503);
     const signedInEmail = result.data.user.email?.trim().toLowerCase();
     if (!signedInEmail) return json({ error: "Work email is required." }, 400);
     const profile = await ensureProfile(result.data.user.id, signedInEmail);

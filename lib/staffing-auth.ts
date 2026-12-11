@@ -2,7 +2,10 @@ import { createClient, type Session, type User } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
 
 const url = process.env.STAFFING_SUPABASE_URL || "https://oujsnvrmvxnwlbnusbfp.supabase.co";
-const key = process.env.STAFFING_SUPABASE_PUBLISHABLE_KEY || "undefined";
+const configuredKey = process.env.STAFFING_SUPABASE_PUBLISHABLE_KEY?.trim();
+const key = configuredKey?.startsWith("sb_publishable_")
+  ? configuredKey
+  : "sb_publishable_JRD9jTKQzMTFutVzLpsraQ_aC3Gw-Pe";
 const accessCookie = "bh_staff_access";
 const refreshCookie = "bh_staff_refresh";
 
