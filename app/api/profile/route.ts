@@ -13,7 +13,10 @@ async function context() {
   const key = process.env.SUPABASE_SECRET_KEY;
   if (!email) return null;
   if (!url || !key) throw new Error("Profile storage is not configured.");
-  return { email, identity, db: createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } }) };
+  const db = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+  const account = await db.from("portal_profiles").select("must_reset").eq("email", email).maybeSingle();
+  if (account.error || !account.data || account.data.must_reset) return null;
+  return { email, identity, db };
 }
 
 export async function GET() {

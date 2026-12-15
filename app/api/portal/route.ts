@@ -24,7 +24,7 @@ function admin() {
   return client(key);
 }
 function validPassword(value: string) {
-  return [...value].length === 10 && /[A-Z]/.test(value) && /[a-z]/.test(value) && (value.match(/[^A-Za-z0-9\s]/g) ?? []).length >= 2 && value !== "Bright123!";
+  return [...value].length === 10 && /[A-Z]/.test(value) && /[a-z]/.test(value) && /[0-9]/.test(value) && (value.match(/[^A-Za-z0-9\s]/g) ?? []).length >= 2 && value !== "Bright123!";
 }
 function roleRank(role: string) { return roles.indexOf(role as Role); }
 async function setSession(session: Session) {
@@ -40,11 +40,13 @@ async function clearSession() {
 }
 async function staffingDetails(userId: string, email: string, accessToken: string) {
   const staffing = staffingClient(accessToken);
-  const [adminProfile, supervisorProfile, person] = await Promise.all([
+  const [adminProfile, supervisorProfile, person, passwordStatus] = await Promise.all([
     staffing.from("admin_profiles").select("status,is_super_admin").eq("user_id", userId).maybeSingle(),
     staffing.from("supervisor_profiles").select("status").eq("user_id", userId).maybeSingle(),
     staffing.from("users").select("full_name").eq("id", userId).maybeSingle(),
+    staffing.rpc("staff_portal_password_reset_required"),
   ]);
+  if (passwordStatus.error || typeof passwordStatus.data !== "boolean") throw new Error("Shared password status is unavailable.");
   const role: Role | null = adminProfile.error || supervisorProfile.error ? null
     : adminProfile.data?.status === "approved" ? (adminProfile.data.is_super_admin ? "super_admin" : "director")
     : supervisorProfile.data?.status === "approved" ? "supervisor" : "employee";
@@ -52,7 +54,7 @@ async function staffingDetails(userId: string, email: string, accessToken: strin
   const parts = fullName.split(/\s+/).filter(Boolean);
   const name = !person.error && parts.length > 1 && fullName.toLowerCase() !== email.split("@")[0]
     ? { first_name: parts[0], last_name: parts.slice(1).join(" ") } : null;
-  return { role, name };
+  return { role, name, mustReset: passwordStatus.data };
 }
 async function ensureProfile(userId: string, email: string, accessToken: string): Promise<Profile | null> {
   const db = admin();
@@ -61,12 +63,16 @@ async function ensureProfile(userId: string, email: string, accessToken: string)
   const details = await staffingDetails(userId, email, accessToken);
   let data = existing.data;
   if (!data) {
-    const created = await db.from("portal_profiles").insert({ id: userId, email, role: details.role ?? (email === firstSuperAdmin ? "super_admin" : "employee"), must_reset: false, activated_at: new Date().toISOString() }).select("id,email,role,role_override,must_reset,activated_at").single();
+    const created = await db.from("portal_profiles").insert({ id: userId, email, role: details.role ?? (email === firstSuperAdmin ? "super_admin" : "employee"), must_reset: details.mustReset, activated_at: details.mustReset ? null : new Date().toISOString() }).select("id,email,role,role_override,must_reset,activated_at").single();
     if (created.error || !created.data) return null;
     data = created.data;
     if (details.name) await db.from("staff_directory").upsert({ work_email: email, data: { work_email: email, ...details.name } }, { onConflict: "work_email", ignoreDuplicates: true });
-  } else if (!data.role_override && details.role && data.role !== details.role) {
-    const updated = await db.from("portal_profiles").update({ role: details.role }).eq("email", email).select("id,email,role,role_override,must_reset,activated_at").single();
+  } else if (data.must_reset !== details.mustReset || (!data.role_override && details.role && data.role !== details.role)) {
+    const updated = await db.from("portal_profiles").update({
+      ...(!data.role_override && details.role ? { role: details.role } : {}),
+      must_reset: details.mustReset,
+      activated_at: details.mustReset ? null : (data.activated_at ?? new Date().toISOString()),
+    }).eq("email", email).select("id,email,role,role_override,must_reset,activated_at").single();
     if (updated.error || !updated.data) return null;
     data = updated.data;
   }
@@ -113,7 +119,7 @@ export async function GET() {
   if (!projectUrl || !process.env.SUPABASE_SECRET_KEY || !staffingConfigured()) return json({ authenticated: false, configurationNeeded: true });
   try {
     const active = await currentUser();
-    if (active) return json({ authenticated: true, email: active.profile.email, role: active.profile.role, mustReset: false });
+    if (active) return json({ authenticated: true, email: active.profile.email, role: active.profile.role, mustReset: active.profile.must_reset });
     return json({ authenticated: false });
   } catch { return json({ authenticated: false, configurationNeeded: true }); }
 }
@@ -144,7 +150,7 @@ export async function POST(request: Request) {
     const recorded = await db.from("portal_sign_in_events").insert({ email: profile.email });
     if (recorded.error) return json({ error: "Could not record this sign-in. Please try again." }, 503);
     await saveStaffingSession(result.data.session);
-    return json({ ok: true, email: profile.email, role: profile.role, mustReset: false });
+    return json({ ok: true, email: profile.email, role: profile.role, mustReset: profile.must_reset });
   }
 
   const active = await currentUser();
@@ -157,10 +163,29 @@ export async function POST(request: Request) {
     await clearStaffingSession();
     return json({ ok: true });
   }
+  if (action === "reset") {
+    if (!user.must_reset) return json({ error: "This account does not need a temporary-password reset." }, 409);
+    const password = String(body.password ?? "");
+    if (!validPassword(password)) return json({ error: "Use exactly 10 characters with an uppercase letter, a lowercase letter, a number, and two special characters." }, 400);
+    const auth = staffingClient();
+    const restored = await auth.auth.setSession({ access_token: active.accessToken, refresh_token: active.refreshToken });
+    if (restored.error) return json({ error: "Please sign in again before changing your password." }, 401);
+    const changed = await auth.auth.updateUser({ password });
+    if (changed.error) return json({ error: changed.error.message }, 400);
+    const renewed = await staffingClient().auth.signInWithPassword({ email: user.email, password });
+    if (!renewed.data.session) return json({ error: "Password changed. Please sign in again with your new password." }, 503);
+    const passwordStatus = await staffingClient(renewed.data.session.access_token).rpc("staff_portal_password_reset_required");
+    if (passwordStatus.error || passwordStatus.data !== false) return json({ error: "Password changed, but activation could not finish. Please sign in again." }, 503);
+    const activated = await db.from("portal_profiles").update({ must_reset: false, activated_at: new Date().toISOString() }).eq("email", user.email);
+    if (activated.error) return json({ error: "Password changed, but activation could not finish. Please sign in again." }, 503);
+    await saveStaffingSession(renewed.data.session);
+    return json({ ok: true, emailSent: await notifyActivation(user.email) });
+  }
+  if (user.must_reset) return json({ error: "Change your temporary password to activate your account." }, 403);
   if (action === "changePassword") {
     const password = String(body.password ?? "");
     const currentPassword = String(body.currentPassword ?? "");
-    if (!validPassword(password)) return json({ error: "Use exactly 10 characters with an uppercase letter, a lowercase letter, and two special characters." }, 400);
+    if (!validPassword(password)) return json({ error: "Use exactly 10 characters with an uppercase letter, a lowercase letter, a number, and two special characters." }, 400);
     const auth = staffingClient();
     const confirmed = await auth.auth.signInWithPassword({ email: user.email, password: currentPassword });
     if (confirmed.error || !confirmed.data.session) return json({ error: "Current password is incorrect." }, 401);

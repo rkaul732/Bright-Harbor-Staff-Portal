@@ -13,8 +13,8 @@ async function currentUser() {
   const identity = await staffingUser();
   const email = identity?.user.email?.trim().toLowerCase();
   if (!email) return null;
-  const { data } = await admin().from("portal_profiles").select("email,role").eq("email", email).maybeSingle();
-  return data;
+  const { data } = await admin().from("portal_profiles").select("email,role,must_reset").eq("email", email).maybeSingle();
+  return data?.must_reset ? null : data;
 }
 export async function GET() {
   const user = await currentUser();

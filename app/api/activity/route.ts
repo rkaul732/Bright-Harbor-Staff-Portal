@@ -14,8 +14,9 @@ export async function GET(request: Request) {
   const key = process.env.SUPABASE_SECRET_KEY;
   if (!url || !key) return json({ error: "Activity history is unavailable." }, 503);
   const db = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
-  const account = await db.from("portal_profiles").select("role").eq("email", email).maybeSingle();
+  const account = await db.from("portal_profiles").select("role,must_reset").eq("email", email).maybeSingle();
   if (account.error) return json({ error: "Could not verify access." }, 503);
+  if (account.data?.must_reset) return json({ error: "Change your temporary password first." }, 403);
   if (account.data?.role !== "super_admin") return json({ error: "Super Admin access required." }, 403);
 
   const params = new URL(request.url).searchParams;
