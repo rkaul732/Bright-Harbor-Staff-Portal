@@ -138,6 +138,7 @@ export async function POST(request: Request) {
     const password = String(body.password ?? "");
     const result = await staffingClient().auth.signInWithPassword({ email, password });
     if (result.error) {
+      if (result.error.code === "email_not_confirmed") return json({ error: "Confirm your work email using the Bright Harbor setup message, or contact Rebecca Kaul for a new confirmation link." }, 403);
       return result.error.code === "invalid_credentials"
         ? json({ error: "Email or password is incorrect." }, 401)
         : json({ error: "Staff Portal sign-in is temporarily unavailable. Please try again later." }, 503);
